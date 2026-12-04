@@ -9,6 +9,10 @@ on:
         description: "連続実行(前の実行が終わるたびに、次を自動で起動する)"
         type: boolean
         default: false
+      check_only:
+        description: "さくらのサーバーで道具がそろっているかだけ見る（返事は送らない・次は起動しない）"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -16,29 +20,53 @@ permissions:
   actions: write
 
 concurrency:
-  group: board-collect
+  group: board-collect${{ inputs.check_only && '-check' || '' }}   # 確かめの回は本番のくり返しを待たせない
   cancel-in-progress: false
 
 jobs:
   collect:
-    runs-on: ubuntu-latest
+    # 動く場所：リポジトリの変数 COLLECT_RUNNER=jp なら さくらのVPS（実行機 jp-runner-collect）、それ以外は GitHub のクラウド。
+    # 戻す時は変数を消すだけ（gh variable delete COLLECT_RUNNER）。2026-12-04
+    runs-on: ${{ (vars.COLLECT_RUNNER == 'jp' || inputs.check_only) && fromJSON('["self-hosted","jp-collect"]') || 'ubuntu-latest' }}
     timeout-minutes: 75
     env:
       KNOWLEDGE_KEY: ${{ secrets.KNOWLEDGE_KEY }}   # 鍵つきの指示書・定型文・店の設定を開く（2026-10-25）
     steps:
       - uses: actions/checkout@v4
+      - name: さくらのサーバーの道具を使う（Python は ~/jp-venv、記録は ~/jp-logs）
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "$HOME/jp-venv/bin" >> "$GITHUB_PATH"
+          { echo "QUIET_DIR=$HOME/jp-logs"; echo "LANG=ja_JP.UTF-8"; echo "PYTHONUTF8=1"; } >> "$GITHUB_ENV"
+          "$HOME/jp-venv/bin/python" -c "import requests, bs4, cryptography, playwright, anthropic; print('道具 ok')"
       - uses: actions/setup-python@v5
+        if: runner.environment != 'self-hosted'
         with:
           python-version: "3.11"
       - run: pip install requests beautifulsoup4 cryptography playwright "anthropic==0.125.0"
+        if: runner.environment != 'self-hosted'
       - name: ブラウザを用意する（apt のロックが空くのを待ってから入れる。2026-10-23 ロック待ちで固まる・失敗する回があった）
+        if: runner.environment != 'self-hosted'
         timeout-minutes: 12
         run: |
           for i in $(seq 1 100); do sudo fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock /var/lib/dpkg/lock >/dev/null 2>&1 || break; sleep 5; done
           python3 -m playwright install --with-deps chromium || python3 -m playwright install chromium
       - name: 出勤の返事の読み方が壊れていないか
         run: bash quiet.sh tests bash -c 'python3 test_shift_reply.py && python3 test_reply_rules.py && python3 test_shift_apply.py && python3 test_sokuhime_fix.py && python3 test_si9_sort.py && python3 test_booth_full.py'
+      - name: ブラウザが開くか・鍵つきの中身が開くか（確かめの回だけ）
+        if: inputs.check_only
+        run: |
+          python3 -c "
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              b = p.chromium.launch(); b.close()
+          print('ブラウザ ok')"
+          python3 -c "
+          import secret_box
+          ok = secret_box.text('yoasobi_watch') is not None
+          print('鍵つきの中身', 'ok' if ok else '開けない'); raise SystemExit(0 if ok else 1)"
       - name: Collect
+        if: ${{ !inputs.check_only }}
         env:
           CITYHEAVEN_API_KEYS: ${{ secrets.CITYHEAVEN_API_KEYS }}
           CITYHEAVEN_SHOP_CREDS: ${{ secrets.CITYHEAVEN_SHOP_CREDS }}
@@ -64,7 +92,7 @@ jobs:
           LOOP_MINUTES: ${{ (github.event_name == 'schedule' || inputs.loop) && '55' || '0' }}
         run: bash quiet.sh collect python3 collect_loop.py
       - name: Chain next run
-        if: always() && (github.event_name == 'schedule' || inputs.loop)
+        if: always() && !inputs.check_only && (github.event_name == 'schedule' || inputs.loop)
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run "${{ github.workflow }}" --repo "${{ github.repository }}" -f loop=true || true
