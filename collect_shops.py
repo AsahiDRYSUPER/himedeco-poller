@@ -1,5 +1,6 @@
 """共有ボード（店長・スタッフ用）のデータを集める（店ごとの出勤の数・次の出勤日・声をかける子）。
-公開リポジトリで動くので、書き出すものは鍵つき（data_box.py。2026-10-25〜 shops・kpi_history も）。ログにも名前は出さない。"""
+公開リポジトリで動くので、書き出すものは鍵つき（data_box.py。2026-10-25〜 shops・kpi_history も）。ログにも名前は出さない。
+2026-12-04〜 shops に日ごとの出勤の名前（names）も入る（ボードの全店舗合計で同時在籍の子を1人にまとめるため）。鍵が無ければ shops は書かないので、名前が平文で出ることはない。"""
 import base64
 import json
 import os
@@ -27,6 +28,7 @@ RIVALS = tuple(CONFIG.get("rivals") or ())
 HOLIDAYS = set(CONFIG.get("holidays", []))
 WEEK = "月火水木金土日"
 ATT_EXTRA = {}
+ATT_NAMES = {}   # 店 → {日付: [その日に出る子の名前]}（鍵つきの shops にだけ載せる。2026-12-04）
 GIRLS_BY_SHOP = {}
 CASTS_MAP = json.loads(os.environ["CASTS_MAP"])  # 金庫(GitHub Secret)から。名前を含むので、リポジトリには置かない
 
@@ -183,10 +185,14 @@ def attendance(shopdir, days):
         if t and t["start_time"] and not future_dates(shopdir, g, today):
             no_next += 1
     ATT_EXTRA[shopdir] = no_next
-    out = {}
+    out, names = {}, {}
     for d in days:
         key = d.strftime("%Y%m%d")
         out[key] = sum(1 for g in girls for x in g["days"] if x["date"] == key and x["start_time"])
+        # その日に出る子の名前（数と同じ数だけ並べる）。ボードの「全店舗合計」で、2つの店に同時在籍の子を
+        # 1人にまとめるために使う（2026-12-04 一希さん）。鍵つきの shops.enc.json の中にだけ入る。ログには出さない
+        names[key] = [clean_name(g["name"]) for g in girls for x in g["days"] if x["date"] == key and x["start_time"]]
+    ATT_NAMES[shopdir] = names
     return out
 
 
@@ -390,6 +396,7 @@ def main():
         try:
             row["attendance"] = attendance(shopdir, days)
             row["no_next"] = ATT_EXTRA.get(shopdir)
+            row["names"] = ATT_NAMES.get(shopdir, {})   # 全店舗合計で同時在籍の子を1人にまとめる用（鍵つきの中だけ）
         except Exception as e:
             row["error"] = f"出勤情報を取得できませんでした({type(e).__name__})"
         shops.append(row)
