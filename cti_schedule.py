@@ -8,7 +8,7 @@
   を読む。箱は行の外に重ねて描かれているので、行との対応は縦の位置で取る（10/9 の下調べ）。
 どう書くか（10/10 下調べ9）：箱をダブルクリック → 大きな窓（受領・編集）→「編集」→ 編集の形（.resv-edit-container）の
   「ﾌﾟﾚｲ状況」の select（選択肢に「時間付け」がある。値 6）を時間付けにする → 下の「保存」（.modal-footer .btn-green）。
-返す形：[{"shop": shopdir, "name": 名前, "work": (開始分, 終了分), "bookings": [{"s": 開始分, "e": 終了分, "flags": [...], "rid": 箱のID}]}]
+返す形：[{"shop": shopdir, "name": 名前, "work": (開始分, 終了分), "bookings": [{"s": 開始分, "e": 終了分, "flags": [...], "rid": 箱のID, "hv": "fail"／"wait"／""（ヘブンへの反映の札）}]}]
   分は「その日の 0:00 からの分」。翌0:30 は 24*60+30。
 公開リポジトリなので、名前や時刻はログに出さない（出すのは店ごとの人数と件数だけ）。
 """
@@ -74,7 +74,9 @@ READ_JS = r"""() => {
     const host = it.closest('apo-resv');
     return {y: (r.top + r.bottom) / 2, time: (it.querySelector('.resv-time') || {innerText: ''}).innerText.trim(),
             flags: Array.from(it.querySelectorAll('.mark-badge, .hime-badge')).map(b => b.innerText.trim()),
-            text: (it.innerText || '').slice(0, 200), rid: host ? (host.getAttribute('resv-id') || '') : ''};
+            text: (it.innerText || '').slice(0, 200), rid: host ? (host.getAttribute('resv-id') || '') : '',
+            // 箱の札「ﾍﾌﾞﾝ更新失敗」「ﾍﾌﾞﾝ更新待ち」（CTI→ヘブンの受付台帳への反映。2026-12-05）。半角カナなので漢字の所で見る
+            hv: /更新失敗/.test(it.innerText || '') ? 'fail' : (/更新待ち/.test(it.innerText || '') ? 'wait' : '')};
   });
   const head = (document.body.innerText.match(/\d{4}年\d{2}月\d{2}日\([^)]*\)/) || [''])[0];
   return {rows, items, head};
@@ -150,7 +152,7 @@ def parse(raw):
         for w in ("入室", "終了", "時間付け"):
             if w in text and w not in flags:
                 flags.append(w)
-        host["bookings"].append({"s": sp[0], "e": sp[1], "flags": flags, "rid": it.get("rid", "")})
+        host["bookings"].append({"s": sp[0], "e": sp[1], "flags": flags, "rid": it.get("rid", ""), "hv": it.get("hv", "")})
     for o in out:
         o["bookings"].sort(key=lambda b: b["s"])
         del o["top"], o["bottom"]

@@ -15,6 +15,8 @@ from pathlib import Path
 
 import requests
 
+import cti_schedule
+
 JST = timezone(timedelta(hours=9))
 YO_SHOPS = ("cg_kirakira", "s_matikado", "mrs_orange", "potya_reen")
 OUT_DIR = Path(os.environ.get("OUT_DIR", "out"))
@@ -43,6 +45,11 @@ WIN_JS = r"""() => {
   const m = modals[modals.length - 1] || document.body;
   return (m.innerText || '').replace(/[ \t]+/g, ' ');
 }"""
+
+
+def business_day(now):
+    """CTIの営業日（深夜 0〜4時台は前の日）を、日付で返す。ヘブン更新失敗の確かめで使う（2026-12-05）"""
+    return cti_schedule.business_day(now).date()
 
 
 def _now_min(now):
@@ -76,6 +83,7 @@ def read_ahead(cti, now):
         except Exception:
             break
         out.append({"day": head, "girls": _girls(people)})
+        AHEAD_PEOPLE.append((business_day(now + timedelta(days=k)), people))
     return out
 
 
@@ -102,6 +110,8 @@ def load_state():
 
 def save_state(st, now):
     cut = (now - timedelta(days=3)).isoformat()
+    if "hv" in st:
+        st["hv"] = {k: v for k, v in st["hv"].items() if str(v)[-len(cut):] >= cut}
     st["done"] = {k: v for k, v in st.get("done", {}).items() if v >= cut}
     st["not_yo"] = {k: v for k, v in st.get("not_yo", {}).items() if v >= cut}
     STATE.parent.mkdir(parents=True, exist_ok=True)
@@ -179,13 +189,103 @@ def dispatch(info, shop, girl, start_min, send):
 
 def handle(cti, now, dry=False):
     """即ヒメ直しのあと、CTI を閉じる前に呼ばれる。ログには件数だけ出す。"""
+    del AHEAD_PEOPLE[:]
+    people = _handle(cti, now, dry)
+    try:
+        check_heaven_fail(cti, [(business_day(now), people)] + list(AHEAD_PEOPLE), now, dry)
+    except Exception as e:
+        print(f"ヘブン更新失敗の確かめで止まった（{type(e).__name__}）")
+
+
+# ---------- 3. CTIにだけ入っている予約（箱の札「ﾍﾌﾞﾝ更新失敗」）を見つけて知らせる（2026-12-05） ----------
+# なぜ：予約はCTIに入れると、CTIがヘブンの受付台帳（風俗ヨヤク）へ自動で写す。写せなかった時は箱に「ﾍﾌﾞﾝ更新失敗」が付くだけで、
+#   誰も気づかないと、ヘブンのネット予約ではその枠が空いたままになる（二重に予約が入る）。
+# どうするか：札が付いた予約を、ヘブンの受付台帳で確かめる。入っていれば何もしない（先にヘブンへ入れた予約にも同じ札が付くため）。
+#   入っていなければ、理由の見立て（前の予約の予備時間にかかっている・出勤が入っていない など）を添えて、1回だけ知らせる。
+AHEAD_PEOPLE = []        # read_ahead が読んだ先の日（[(営業日, 女の子の一覧)]）
+HV_MAX_SHOPS = int(os.environ.get("CTI_HV_MAX_SHOPS", "4"))     # 1回で受付台帳を開く（店・日）の数の上限
+SHOP_MARK = {"cg_kirakira": "KG", "mrs_orange": "OR", "potya_reen": "PO", "s_matikado": "MK",
+             "torori_angel": "TO", "venus_okayama": "VE", "undercover": "UC"}
+
+
+def check_heaven_fail(cti, days, now, dry=False):
+    st = load_state()
+    seen = st.setdefault("hv", {})
+    today = business_day(now)
+    nm = _now_min(now)
+    todo = {}           # (店, 営業日) → [予約]
+    for day, people in days:
+        for p in people:
+            shops = [x for x in (p.get("shops") or [p.get("shop")]) if x]
+            if not shops:
+                continue
+            for b in p.get("bookings", []):
+                rid = b.get("rid")
+                if b.get("hv") != "fail" or not rid or rid in seen or b.get("s") is None:
+                    continue
+                if any(f in b.get("flags", []) for f in ("終了", "入室")) or (day == today and (b.get("e") or b["s"]) < nm):
+                    continue
+                todo.setdefault((shops[0], day), []).append({"rid": rid, "name": p["name"], "s": b["s"], "e": b.get("e"), "shops": shops})
+    if not todo:
+        print("ヘブン更新失敗：新しい札は0件")
+        return
+    try:
+        import pm_book
+        import yoasobi_book
+    except Exception:
+        pm_book = yoasobi_book = None
+    lines, n_ok, n_ng, n_unknown = [], 0, 0, 0
+    for (shop, day), items in list(todo.items())[:HV_MAX_SHOPS]:
+        chart = None
+        if pm_book is not None and getattr(cti, "browser", None) is not None:
+            try:
+                opened = yoasobi_book.open_pm(shop, cti.browser)
+                if opened:
+                    ctx, page = opened
+                    try:
+                        chart = pm_book.read_chart(page, day)
+                    finally:
+                        ctx.close()
+            except Exception:
+                chart = None
+        for it in items:
+            head = f"・{day.month}/{day.day} {_hhmm(it['s'])}〜{_hhmm(it['e']) if it.get('e') else ''} {SHOP_MARK.get(shop, shop)} {it['name']}"
+            if chart is None:
+                n_unknown += 1
+                lines.append(head + "：ヘブンの受付台帳を開けず、入っているか確かめられていない")
+                seen[it["rid"]] = "told " + now.isoformat()
+                continue
+            inside, why = pm_book.why_missing(chart, it["name"], it["s"], it.get("e"))
+            if inside:
+                n_ok += 1
+                seen[it["rid"]] = "ok " + now.isoformat()
+            else:
+                n_ng += 1
+                lines.append(head + "：" + why)
+                seen[it["rid"]] = "told " + now.isoformat()
+    print(f"ヘブン更新失敗：札 {sum(len(v) for v in todo.values())}件 → ヘブンに入っている {n_ok}件・入っていない {n_ng}件・確かめられない {n_unknown}件"
+          + ("（確かめの回なので知らせない）" if dry else ""))
+    if dry:
+        return
+    if lines:
+        from watch_chat import post_ntfy
+        post_ntfy("⚠ CTIにだけ入っている予約（ヘブンの枠が空いたまま）",
+                  "CTIの箱に「ﾍﾌﾞﾝ更新失敗」が付いていて、ヘブンの受付台帳（風俗ヨヤク）に入っていない予約です。"
+                  "ヘブンのネット予約では、この枠がまだ空いて見えます。\n" + "\n".join(lines[:12])
+                  + "\n→ 理由を直してから、CTIの予約をもう一度保存する（箱の札が「ﾍﾌﾞﾝ更新待ち」→消える、になれば入った）か、風俗ヨヤクに手で入れてください。",
+                  {"Priority": "high", "Tags": "warning"})
+    save_state(st, now)
+
+
+def _handle(cti, now, dry=False):
+    """空き状況の写しと、配車の連絡。返す: 今日の女の子の一覧"""
     people, head = cti.read(now)
     n_avail = save_avail(people, now, head)
     mt = dispatch_match()
     if mt is None:
         print(f"夜遊び：空き状況の写し {n_avail}人／配車の見分けの言葉（鍵つき）が開けないので、配車の連絡はしない")
         _save_with_ahead(cti, people, now, head)
-        return
+        return people
     st = load_state()
     nm = _now_min(now)
     send = (os.environ.get("AUTO_YOASOBI", "off").strip().lower() in ("on", "1", "true", "yes")) and not dry
@@ -230,6 +330,7 @@ def handle(cti, now, dry=False):
     print(f"夜遊び：空き状況の写し {n_avail}人／対象の予約 {found}件（開いた窓 {opened}）→ 配車の連絡を起動 {sent}件・待ち {waiting}件"
           + ("（送信はOFF。文を作るだけ）" if not send else ""))
     _save_with_ahead(cti, people, now, head)
+    return people
 
 
 def _save_with_ahead(cti, people, now, head):
