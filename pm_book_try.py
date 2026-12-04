@@ -50,9 +50,9 @@ def main():
             cl = Counter(ec - e for s, ec, rid, e, loc in books)
             print(f"受付台帳：女の子 {len(chart)}人・出勤あり {sum(1 for g in chart if g.get('work'))}人・予約 {len(books)}件／"
                   f"予備時間の分ごとの件数 {dict(sorted(cl.items()))}／場所が読めた予約 {sum(1 for x in books if x[4])}件・"
-                  f"岡山駅のまわりと見た予約 {sum(1 for x in books if pm_book.is_near(x[4]))}件")
+                  f"エリアが決まった予約 {sum(1 for x in books if pm_book.zone_of(x[4]))}件")
             keep["cleanup_counts"] = dict(cl)
-            keep["places"] = sorted({x[4] for x in books if x[4]})
+            keep["places"] = sorted({f"{x[4]} → {pm_book.zone_of(x[4]) or '？'}" for x in books if x[4]})
             # 空きの広い子から順に試す（出勤の始めから1時間後の時刻。前後150分に予約が無い）
             cands = []
             for g in chart:
