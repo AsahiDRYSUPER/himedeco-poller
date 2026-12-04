@@ -223,7 +223,8 @@ def check_heaven_fail(cti, days, now, dry=False):
                 rid = b.get("rid")
                 if b.get("hv") != "fail" or not rid or rid in seen or b.get("s") is None:
                     continue
-                if any(f in b.get("flags", []) for f in ("終了", "入室")) or (day == today and (b.get("e") or b["s"]) < nm):
+                # 終わった・始まっている・もうすぐ始まる（30分以内）予約は見ない：ネット予約が入る心配が無い
+                if any(f in b.get("flags", []) for f in ("終了", "入室")) or (day == today and b["s"] < nm + 30):
                     continue
                 todo.setdefault((shops[0], day), []).append({"rid": rid, "name": p["name"], "s": b["s"], "e": b.get("e"), "shops": shops})
     if not todo:
