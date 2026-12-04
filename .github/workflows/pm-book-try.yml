@@ -1,0 +1,42 @@
+name: pm-book-try
+
+# 風俗ヨヤクに予約を入れる部品（pm_book）の確かめ。保存しない（確認の画面で止める）。手で起動した時だけ動く（2026-12-05）。
+# 公開リポジトリなので、ログには数と決まった短い言葉だけ。くわしい中身は実行機の中のファイル（~/jp-probe/）にだけ書く。
+
+on:
+  workflow_dispatch:
+    inputs:
+      shop:
+        description: "店（shopdir）"
+        type: string
+        default: "cg_kirakira"
+      ahead:
+        description: "何日先の営業日で試すか"
+        type: string
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pm-book-try
+  cancel-in-progress: false
+
+jobs:
+  try:
+    runs-on: [self-hosted, jp-cloud]
+    timeout-minutes: 10
+    env:
+      KNOWLEDGE_KEY: ${{ secrets.KNOWLEDGE_KEY }}
+      LANG: ja_JP.UTF-8
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: 保存しない試し（確認の画面まで）
+        env:
+          CITYHEAVEN_SHOP_CREDS: ${{ secrets.CITYHEAVEN_SHOP_CREDS }}
+          TRY_SHOP: ${{ inputs.shop }}
+          TRY_AHEAD_DAYS: ${{ inputs.ahead }}
+        run: |
+          PY="$HOME/jp-venv/bin/python"
+          QUIET_DIR="$HOME/jp-logs" bash quiet.sh pm-book-try "$PY" pm_book_try.py
