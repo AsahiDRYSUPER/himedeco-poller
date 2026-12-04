@@ -263,6 +263,13 @@ def check_heaven_fail(cti, days, now, dry=False):
                 n_ng += 1
                 lines.append(head + "：" + why)
                 seen[it["rid"]] = "told " + now.isoformat()
+    try:        # くわしい中身は実行機の中のファイルにだけ残す（リポジトリの外。公開されない）
+        keep = Path.home() / "jp-probe" / "cti_hv_last.json"
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        keep.write_text(json.dumps({"at": now.isoformat(), "dry": bool(dry), "ok": n_ok, "ng": n_ng, "unknown": n_unknown, "lines": lines},
+                                   ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:
+        pass
     print(f"ヘブン更新失敗：札 {sum(len(v) for v in todo.values())}件 → ヘブンに入っている {n_ok}件・入っていない {n_ng}件・確かめられない {n_unknown}件"
           + ("（確かめの回なので知らせない）" if dry else ""))
     if dry:
