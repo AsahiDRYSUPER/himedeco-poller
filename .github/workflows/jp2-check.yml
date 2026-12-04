@@ -1,0 +1,117 @@
+name: jp2-check
+
+# 引っ越し先のサーバー（self-hosted, jp2）から、即ヒメ直しが使う相手（CTI・ヘブン・新着ん）に入れるかを確かめる。2026-12-04
+# 読むだけ：ヘブンは押さない／CTIは保存しない／新着んは並び替えない／配車の連絡は起動しない（その鍵を渡さない）／
+#          記録（data ブランチ）は出さない／次の実行も起動しない。
+# 公開リポジトリなので、中身は実行機の中のファイル（~/jp-logs/）にだけ書き、ここには「終わり（終了コード）」だけ出す。
+# 手で起動した時だけ動く。引っ越しが済んだら消してよい。
+
+on:
+  workflow_dispatch:
+    inputs:
+      sokuhime:
+        description: "即ヒメ直しを見るだけで1回（CTI と ヘブン7店を読む）"
+        type: boolean
+        default: true
+      browser_shops:
+        description: "ブラウザでヘブンに入って即ヒメの画面を読む店（空白区切り。空なら飛ばす）"
+        type: string
+        default: "s_matikado torori_angel"
+      si9_shops:
+        description: "新着んを読むだけの店（空白区切り。空なら飛ばす）"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jp2-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: [self-hosted, jp2]
+    timeout-minutes: 20
+    env:
+      KNOWLEDGE_KEY: ${{ secrets.KNOWLEDGE_KEY }}   # 鍵つきの決まり・店の設定を開く
+      LANG: ja_JP.UTF-8
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: 道具がそろっているか
+        run: |
+          PY="$HOME/jp-venv/bin/python"
+          "$PY" -c "import playwright, requests, bs4, cryptography; print('ok')"
+          test -x "$HOME/bin/gh" && echo "gh ok"
+      - name: 即ヒメ直し（見るだけ・1回。押さない・保存しない・配車の連絡は起動しない）
+        if: inputs.sokuhime
+        env:
+          CITYHEAVEN_SHOP_CREDS: ${{ secrets.CITYHEAVEN_SHOP_CREDS }}
+          CTI_PASSWORD: ${{ secrets.CTI_PASSWORD }}
+          CTI_LOGIN_URL: ${{ secrets.CTI_LOGIN_URL }}
+          TODO_KEY: ${{ secrets.TODO_KEY }}
+          SOKUHIME_DRY: "1"            # 見るだけ
+          SKIP_SI9: "1"                # 新着んの並び替えは起動しない
+          LOOP_SEC: "1"                # 1回で終わる
+          AUTO_YOASOBI: "off"          # お客さんには送らない
+          CTI_YOASOBI_MAX_OPEN: "3"    # 予約の窓は3つまで開いて読む
+        run: |
+          PY="$HOME/jp-venv/bin/python"
+          mkdir -p out
+          # 配車の連絡の印は、本番のファイル（~/jp-state/）を使わず、この実行の中だけの空のファイルにする
+          export CTI_YOASOBI_STATE="$RUNNER_TEMP/cti_yoasobi_check.json"
+          rm -f "$CTI_YOASOBI_STATE"
+          QUIET_DIR="$HOME/jp-logs" bash quiet.sh jp2-sokuhime "$PY" sokuhime_loop.py
+      - name: ヘブンにブラウザで入って、即ヒメの画面を読む（押さない）
+        if: always() && inputs.browser_shops != ''
+        env:
+          CITYHEAVEN_SHOP_CREDS: ${{ secrets.CITYHEAVEN_SHOP_CREDS }}
+          SHOPS_IN: ${{ inputs.browser_shops }}
+        run: |
+          PY="$HOME/jp-venv/bin/python"
+          QUIET_DIR="$HOME/jp-logs" bash quiet.sh jp2-browser "$PY" - <<'PYEOF'
+          import os, re, sys, time
+          from playwright.sync_api import sync_playwright
+          import sokuhime_fix as f
+
+          shops = [s for s in os.environ.get("SHOPS_IN", "").split() if s in f.SHOPS]
+          bad = 0
+          with sync_playwright() as pw:
+              b = pw.chromium.launch(headless=True)
+              for i, sd in enumerate(shops):
+                  if i:
+                      time.sleep(f.BROWSER_GAP_SEC)
+                  t0 = time.time()
+                  ctx = b.new_context(locale="ja-JP", viewport={"width": 1300, "height": 1000})
+                  page = ctx.new_page()
+                  try:
+                      f.heaven_login(page, sd)
+                      boxes, hidden, hours = f.read_standby(page, sd)
+                      html = page.content()
+                      form = "sokuhimeForm" in html
+                      blocked = "you have been blocked" in html.lower()
+                      print(f"ブラウザ {sd}: 箱 {len(boxes)}・即ヒメの画面 {form}・時の選択肢 {len(hours)}・止められた {blocked}・{time.time() - t0:.1f}秒")
+                      if not form or blocked:
+                          bad += 1
+                          txt = re.sub(r"\d", "＊", re.sub(r"\s+", " ", page.evaluate("() => document.body.innerText") or ""))[:200]
+                          print(f"   場所 {page.url.replace(f.BASE, '')[:60]} 画面: {txt}")
+                  except Exception as e:
+                      bad += 1
+                      print(f"ブラウザ {sd}: 失敗 {type(e).__name__} {str(e)[:300]}")
+                  finally:
+                      ctx.close()
+              b.close()
+          print("ブラウザの確かめ:", "全部通った" if shops and not bad else f"{bad}店でだめ（見た店 {len(shops)}）")
+          sys.exit(1 if bad or not shops else 0)
+          PYEOF
+      - name: 新着んを読む（読むだけ。保存も送信もしない）
+        if: always() && inputs.si9_shops != ''
+        env:
+          SINCHAKUN_ID: ${{ secrets.SINCHAKUN_ID }}
+          SINCHAKUN_PASSWORD: ${{ secrets.SINCHAKUN_PASSWORD }}
+          SHOPS_IN: ${{ inputs.si9_shops }}
+        run: |
+          PY="$HOME/jp-venv/bin/python"
+          # shellcheck disable=SC2086
+          QUIET_DIR="$HOME/jp-logs" bash quiet.sh jp2-si9 "$PY" si9_diag.py $SHOPS_IN
