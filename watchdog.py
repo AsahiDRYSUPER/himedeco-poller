@@ -123,10 +123,38 @@ def check_sokuhime():
     return []
 
 
+def check_collect():
+    """返信ボット本体（board-collect）が回っているか。実行の記録だけ見る（名前なし）。
+    さくらのVPSの実行機が止まると、回は「待ち」のまま溜まる → 20分以上待ちなら知らせる。2026-12-04"""
+    h = {"Accept": "application/vnd.github+json"}
+    tok = os.environ.get("GH_TOKEN", "").strip()
+    if tok:
+        h["Authorization"] = f"Bearer {tok}"
+    r = requests.get(f"https://api.github.com/repos/{REPO}/actions/workflows/collect.yml/runs",
+                     params={"per_page": 10}, headers=h, timeout=30)
+    r.raise_for_status()
+    runs = r.json().get("workflow_runs") or []
+    if not runs:
+        return ["返信ボット本体（board-collect）の実行の記録が無い"]
+    waiting = [x for x in runs if x.get("status") in ("queued", "waiting", "pending")]
+    running = [x for x in runs if x.get("status") == "in_progress"]
+    oldest_wait = max((age_hours(x.get("created_at")) or 0 for x in waiting), default=0)
+    print(f"返信ボット本体: 動いている回 {len(running)}・待ちの回 {len(waiting)}（一番古い待ち {oldest_wait*60:.0f}分）")
+    if running:
+        return []
+    if waiting and oldest_wait > 20 / 60:
+        return ["返信ボット本体（board-collect）が20分以上動き出さない。さくらのVPSの実行機 jp-runner-collect が止まっていないか確認（戻すなら変数 COLLECT_RUNNER を消す）"]
+    done = [x for x in runs if x.get("status") == "completed"]
+    last = min((age_hours(x.get("updated_at")) for x in done if age_hours(x.get("updated_at")) is not None), default=None)
+    if not waiting and (last is None or last > 20 / 60):
+        return ["返信ボット本体（board-collect）が止まっている（20分以上どの回も動いていない）"]
+    return []
+
+
 def main():
     force = "--test" in sys.argv
     probs = []
-    for fn in (check_mypage, check_si9, check_sokuhime):
+    for fn in (check_mypage, check_si9, check_sokuhime, check_collect):
         try:
             probs += fn()
         except Exception as e:
@@ -136,7 +164,7 @@ def main():
     if not probs:
         print("異常なし")
         if force:
-            post_ntfy("見張り: 異常なし（手動の確認）", f"{now:%m/%d %H:%M} 裏姫デコ更新・新着ん・即ヒメ直しとも動いている", tags="white_check_mark")
+            post_ntfy("見張り: 異常なし（手動の確認）", f"{now:%m/%d %H:%M} 裏姫デコ更新・新着ん・即ヒメ直し・返信ボット本体とも動いている", tags="white_check_mark")
         return 0
     print("異常:", *probs, sep="\n  ")
     if force or now.hour in ALERT_HOURS:

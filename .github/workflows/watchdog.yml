@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  actions: read   # 返信ボット本体（board-collect）の実行の記録を見る（2026-12-04）
 
 concurrency:
   group: watchdog
@@ -37,4 +38,5 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           TODO_KEY: ${{ secrets.TODO_KEY }}   # dataブランチの si9_status・sokuhime_status は鍵つき（2026-10-25）
           KNOWLEDGE_KEY: ${{ secrets.KNOWLEDGE_KEY }}   # 見る時間帯・裏姫デコの印の場所は鍵つき（2026-10-26）
+          GH_TOKEN: ${{ github.token }}   # 返信ボット本体の実行の記録を読む（2026-12-04）
         run: bash quiet.sh watchdog python3 watchdog.py ${{ inputs.test && '--test' || '' }} || true
