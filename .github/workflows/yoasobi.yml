@@ -35,21 +35,28 @@ concurrency:
 
 jobs:
   watch:
-    runs-on: ubuntu-latest
+    # 動く場所：変数 JP_RUN=1 なら さくらのVPS（ラベル jp-cloud）、無ければ GitHub のクラウド。戻す時は変数を消すだけ（2026-12-04）
+    runs-on: ${{ vars.JP_RUN == '1' && fromJSON('["self-hosted","jp-cloud"]') || 'ubuntu-latest' }}
     timeout-minutes: 12
     env:
       KNOWLEDGE_KEY: ${{ secrets.KNOWLEDGE_KEY }}   # 鍵つきの指示書・定型文・店の設定を開く（2026-10-25）
     steps:
+      - name: さくらのサーバーの道具を使う（変数 JP_RUN=1 の時。Python は ~/jp-venv。2026-12-04）
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "$HOME/jp-venv/bin" >> "$GITHUB_PATH"
+          { echo "QUIET_DIR=$HOME/jp-logs"; echo "LANG=ja_JP.UTF-8"; echo "PYTHONUTF8=1"; } >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: runner.environment != 'self-hosted'
         with:
           python-version: "3.11"
       - run: pip install requests beautifulsoup4 playwright cryptography "anthropic==0.125.0" > /dev/null   # AI（お客さんへの返事）に anthropic が要る 2026-10-23
       - name: ブラウザを用意する（apt のロックが空くのを待ってから入れる。2026-10-23 ロック待ちで固まる・失敗する回があった）
         timeout-minutes: 12
         run: |
-          for i in $(seq 1 100); do sudo fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock /var/lib/dpkg/lock >/dev/null 2>&1 || break; sleep 5; done
-          python3 -m playwright install --with-deps chromium > /dev/null || python3 -m playwright install chromium > /dev/null
+          for i in $(seq 1 100); do sudo -n fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock /var/lib/dpkg/lock >/dev/null 2>&1 || break; sleep 5; done
+          python3 -m playwright install $([ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] || echo --with-deps) chromium > /dev/null || python3 -m playwright install chromium > /dev/null
       - name: 見張る
         env:
           CITYHEAVEN_SHOP_CREDS: ${{ secrets.CITYHEAVEN_SHOP_CREDS }}

@@ -12,13 +12,20 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # 動く場所：変数 JP_RUN=1 なら さくらのVPS（ラベル jp-cloud）、無ければ GitHub のクラウド。戻す時は変数を消すだけ（2026-12-04）
+    runs-on: ${{ vars.JP_RUN == '1' && fromJSON('["self-hosted","jp-cloud"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       KNOWLEDGE_KEY: ${{ secrets.KNOWLEDGE_KEY }}   # 鍵つきの指示書・定型文・店の設定を開く（2026-10-25）
     steps:
+      - name: さくらのサーバーの道具を使う（変数 JP_RUN=1 の時。Python は ~/jp-venv。2026-12-04）
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "$HOME/jp-venv/bin" >> "$GITHUB_PATH"
+          { echo "QUIET_DIR=$HOME/jp-logs"; echo "LANG=ja_JP.UTF-8"; echo "PYTHONUTF8=1"; } >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: runner.environment != 'self-hosted'
         with:
           python-version: "3.11"
       - run: pip install requests beautifulsoup4 cryptography playwright
@@ -31,7 +38,7 @@ jobs:
         env:
           CITYHEAVEN_SHOP_CREDS: ${{ secrets.CITYHEAVEN_SHOP_CREDS }}
         run: bash quiet.sh shift-apply-selftest python3 shift_apply.py --selftest
-      - run: python3 -m playwright install --with-deps chromium
+      - run: python3 -m playwright install $([ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] || echo --with-deps) chromium
       - name: 返事の読み方
         run: bash quiet.sh tests bash -c 'python3 test_shift_reply.py && python3 test_sokuhime_fix.py'
       - name: 即ヒメ直し（見るだけ。CTIとヘブンを読んで、直す予定だけ出す）

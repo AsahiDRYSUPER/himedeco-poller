@@ -24,13 +24,20 @@ concurrency:
 
 jobs:
   reply:
-    runs-on: ubuntu-latest
+    # 動く場所：変数 JP_RUN=1 なら さくらのVPS（ラベル jp-reply）、無ければ GitHub のクラウド。戻す時は変数を消すだけ（2026-12-04）
+    runs-on: ${{ vars.JP_RUN == '1' && fromJSON('["self-hosted","jp-reply"]') || 'ubuntu-latest' }}
     timeout-minutes: 62
     env:
       KNOWLEDGE_KEY: ${{ secrets.KNOWLEDGE_KEY }}   # 鍵つきの指示書・定型文・店の設定を開く（2026-10-25）
     steps:
+      - name: さくらのサーバーの道具を使う（変数 JP_RUN=1 の時。Python は ~/jp-venv。2026-12-04）
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "$HOME/jp-venv/bin" >> "$GITHUB_PATH"
+          { echo "QUIET_DIR=$HOME/jp-logs"; echo "LANG=ja_JP.UTF-8"; echo "PYTHONUTF8=1"; } >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: runner.environment != 'self-hosted'
         with:
           python-version: "3.11"
       - run: pip install requests beautifulsoup4 cryptography   # cryptography＝鍵つきの設定を開く（2026-10-25）

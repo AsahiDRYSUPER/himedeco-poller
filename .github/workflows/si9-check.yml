@@ -18,17 +18,24 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    # 動く場所：変数 JP_RUN=1 なら さくらのVPS（ラベル jp-cloud）、無ければ GitHub のクラウド。戻す時は変数を消すだけ（2026-12-04）
+    runs-on: ${{ vars.JP_RUN == '1' && fromJSON('["self-hosted","jp-cloud"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       KNOWLEDGE_KEY: ${{ secrets.KNOWLEDGE_KEY }}   # 鍵つきの指示書・定型文・店の設定を開く（2026-10-25）
     steps:
+      - name: さくらのサーバーの道具を使う（変数 JP_RUN=1 の時。Python は ~/jp-venv。2026-12-04）
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "$HOME/jp-venv/bin" >> "$GITHUB_PATH"
+          { echo "QUIET_DIR=$HOME/jp-logs"; echo "LANG=ja_JP.UTF-8"; echo "PYTHONUTF8=1"; } >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: runner.environment != 'self-hosted'
         with:
           python-version: "3.11"
       - run: pip install requests beautifulsoup4 cryptography playwright
-      - run: python3 -m playwright install --with-deps chromium
+      - run: python3 -m playwright install $([ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] || echo --with-deps) chromium
       - run: bash quiet.sh si9-test python3 test_si9_sort.py
       - name: 並びの案を作る（mode が send の時だけ保存して送る）
         env:
