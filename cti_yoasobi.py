@@ -204,6 +204,8 @@ def handle(cti, now, dry=False):
 #   入っていなければ、理由の見立て（前の予約の予備時間にかかっている・出勤が入っていない など）を添えて、1回だけ知らせる。
 AHEAD_PEOPLE = []        # read_ahead が読んだ先の日（[(営業日, 女の子の一覧)]）
 HV_MAX_SHOPS = int(os.environ.get("CTI_HV_MAX_SHOPS", "4"))     # 1回で受付台帳を開く（店・日）の数の上限
+# 確かめた予約と理由を1行ずつ貯める所（実行機の中だけ。リポジトリの外＝公開されない）。多い理由から直すため。2026-12-06
+HV_HISTORY = Path(os.environ.get("CTI_HV_HISTORY", str(Path.home() / "jp-probe" / "cti_hv_history.jsonl")))
 SHOP_MARK = {"cg_kirakira": "KG", "mrs_orange": "OR", "potya_reen": "PO", "s_matikado": "MK",
              "torori_angel": "TO", "venus_okayama": "VE", "undercover": "UC"}
 
@@ -236,6 +238,7 @@ def check_heaven_fail(cti, days, now, dry=False):
     except Exception:
         pm_book = yoasobi_book = None
     lines, n_ok, n_ng, n_unknown = [], 0, 0, 0
+    hist = []
     for (shop, day), items in list(todo.items())[:HV_MAX_SHOPS]:
         chart = None
         if pm_book is not None and getattr(cti, "browser", None) is not None:
@@ -251,10 +254,13 @@ def check_heaven_fail(cti, days, now, dry=False):
                 chart = None
         for it in items:
             head = f"・{day.month}/{day.day} {_hhmm(it['s'])}〜{_hhmm(it['e']) if it.get('e') else ''} {SHOP_MARK.get(shop, shop)} {it['name']}"
+            rec = {"at": now.isoformat(), "day": day.isoformat(), "s": _hhmm(it["s"]), "e": _hhmm(it["e"]) if it.get("e") else "",
+                   "shop": shop, "name": it["name"], "rid": it["rid"]}
             if chart is None:
                 n_unknown += 1
                 lines.append(head + "：ヘブンの受付台帳を開けず、入っているか確かめられていない")
                 seen[it["rid"]] = "told " + now.isoformat()
+                hist.append(dict(rec, res="unknown", why="受付台帳を開けなかった"))
                 continue
             inside, why = pm_book.why_missing(chart, it["name"], it["s"], it.get("e"))
             if inside:
@@ -264,6 +270,7 @@ def check_heaven_fail(cti, days, now, dry=False):
                 n_ng += 1
                 lines.append(head + "：" + why)
                 seen[it["rid"]] = "told " + now.isoformat()
+            hist.append(dict(rec, res="ok" if inside else "ng", why=why))
     try:        # くわしい中身は実行機の中のファイルにだけ残す（リポジトリの外。公開されない）
         keep = Path.home() / "jp-probe" / "cti_hv_last.json"
         keep.parent.mkdir(parents=True, exist_ok=True)
@@ -275,6 +282,13 @@ def check_heaven_fail(cti, days, now, dry=False):
           + ("（確かめの回なので知らせない）" if dry else ""))
     if dry:
         return
+    try:        # 貯める（確かめの回は貯めない：状態を書かないので同じ予約が何度も入るため）
+        HV_HISTORY.parent.mkdir(parents=True, exist_ok=True)
+        with HV_HISTORY.open("a", encoding="utf-8") as f:
+            for h in hist:
+                f.write(json.dumps(h, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
     if lines:
         from watch_chat import post_ntfy
         post_ntfy("⚠ CTIにだけ入っている予約（ヘブンの枠が空いたまま）",
