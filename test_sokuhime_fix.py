@@ -103,6 +103,19 @@ assert mm["9"] is multi and mm["8"] is multi
 assert S.norm('試ヶ験甲【業界未経験】') == S.norm('試ケ験甲') and S.norm('試ヵ験') == S.norm('試カ験')
 assert S.norm('試験猫子【優…') == '試験猫子' and S.norm('試験猫子【優等生】,試験猫RSP'.split(',')[0]) == '試験猫子'
 
+# 飾りの無い長い名前が「◯◯◯◯◯…」と切れた箱（NFKC で「…」は「...」になる）も、末尾の点を外して前方一致で合う（2026-12-09）
+assert S.norm('試験長名前…') == '試験長名前' and S.norm('試験長名前...') == '試験長名前' and S.norm('試験長名前．．．') == '試験長名前'
+long_multi = {"name": "試験長名前子【新入生】,試鈴（ためすず）,ためすずRSP", "work": None, "bookings": []}
+cut = [{"id": "c1", "name": "試験長名前…", "serving": False, "waiting": True, "end": "", "shift": ""},
+       {"id": "c2", "name": "試鈴（ためすず）", "serving": False, "waiting": True, "end": "", "shift": ""}]
+cm = S.match(cut, [long_multi])
+assert cm["c1"] is long_multi and cm["c2"] is long_multi
+# ほかの店の印の同時在籍の子（extra）としても合う
+assert S.match([cut[0]], [], [long_multi])["c1"] is long_multi
+# 切れた名前で2人に当たる時は、どちらにも当てない（今までどおり）
+two = [{"name": "試験長名前子", "work": None, "bookings": []}, {"name": "試験長名前美", "work": None, "bookings": []}]
+assert S.match([cut[0]], two)["c1"] is None
+
 # 先まで予約が詰まっている子：次までの空きが決まりの分数未満なら、その予約の終了までつなげる。退勤まで詰まっていれば受付終了
 full = {"name": "a", "work": (10 * 60, 24 * 60), "bookings": [
     {"s": 17 * 60 + 13, "e": 18 * 60 + 33, "flags": ["入室"], "rid": "1"},

@@ -21,6 +21,10 @@ on:
         description: "新着んを読むだけの店（空白区切り。空なら飛ばす）"
         type: string
         default: ""
+      sokuhime_shops:
+        description: "即ヒメ直しを店を絞って見るだけ。箱ごとの突き合わせを出し、main の版とも比べる（空白区切り。空なら飛ばす）"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -64,6 +68,30 @@ jobs:
           export CTI_YOASOBI_STATE="$RUNNER_TEMP/cti_yoasobi_check.json"
           rm -f "$CTI_YOASOBI_STATE"
           QUIET_DIR="$HOME/jp-logs" bash quiet.sh jp2-sokuhime "$PY" sokuhime_loop.py
+      - name: 即ヒメ直しを店を絞って見るだけ（箱ごとの突き合わせ。この版と main の版を並べる。2026-12-09）
+        if: always() && inputs.sokuhime_shops != ''
+        env:
+          CITYHEAVEN_SHOP_CREDS: ${{ secrets.CITYHEAVEN_SHOP_CREDS }}
+          CTI_PASSWORD: ${{ secrets.CTI_PASSWORD }}
+          CTI_LOGIN_URL: ${{ secrets.CTI_LOGIN_URL }}
+          TODO_KEY: ${{ secrets.TODO_KEY }}
+          SHOPS_IN: ${{ inputs.sokuhime_shops }}
+          AUTO_YOASOBI: "off"          # お客さんには送らない
+          CTI_YOASOBI_MAX_OPEN: "3"
+        run: |
+          PY="$HOME/jp-venv/bin/python"
+          export CTI_YOASOBI_STATE="$RUNNER_TEMP/cti_yoasobi_check.json"
+          rm -f "$CTI_YOASOBI_STATE"
+          mkdir -p out
+          # shellcheck disable=SC2086
+          QUIET_DIR="$HOME/jp-logs" bash quiet.sh jp2-sokuhime-shops "$PY" sokuhime_fix.py --dry $SHOPS_IN
+          git fetch -q --depth=1 origin main
+          rm -rf "$RUNNER_TEMP/main" && mkdir -p "$RUNNER_TEMP/main"
+          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/main"
+          cd "$RUNNER_TEMP/main" && mkdir -p out
+          rm -f "$CTI_YOASOBI_STATE"
+          # shellcheck disable=SC2086
+          QUIET_DIR="$HOME/jp-logs" bash quiet.sh jp2-sokuhime-shops-main "$PY" sokuhime_fix.py --dry $SHOPS_IN
       - name: ヘブンにブラウザで入って、即ヒメの画面を読む（押さない）
         if: always() && inputs.browser_shops != ''
         env:
